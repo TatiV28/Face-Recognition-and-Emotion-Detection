@@ -1,0 +1,144 @@
+import tensorflow as tf
+from tensorflow import keras
+from tensorflow.keras.models import Sequential
+from tensorflow.keras.layers import Conv2D, MaxPooling2D, Dense, Dropout, Flatten
+from tensorflow.keras.preprocessing.image import ImageDataGenerator
+import cv2
+import numpy as np
+
+# Build CNN Model
+def build_emotion_model():
+    model = Sequential([
+        Conv2D(32, (3, 3), activation='relu', input_shape=(48, 48, 1)),
+        Conv2D(64, (3, 3), activation='relu'),
+        MaxPooling2D(pool_size=(2, 2)),
+        Dropout(0.25),
+        
+        Conv2D(128, (3, 3), activation='relu'),
+        MaxPooling2D(pool_size=(2, 2)),
+        Conv2D(128, (3, 3), activation='relu'),
+        MaxPooling2D(pool_size=(2, 2)),
+        Dropout(0.25),
+        
+        Flatten(),
+        Dense(1024, activation='relu'),
+        Dropout(0.5),
+        Dense(7, activation='softmax')  # 7 emotions
+    ])
+    
+    model.compile(
+        optimizer='adam',
+        loss='categorical_crossentropy',
+        metrics=['accuracy']
+    )
+    
+    return model
+
+# Data preparation
+train_dir = 'fer2013/train'
+val_dir = 'fer2013/val'
+
+train_datagen = ImageDataGenerator(
+    rescale=1./255,
+    rotation_range=30,
+    width_shift_range=0.1,
+    height_shift_range=0.1,
+    horizontal_flip=True
+)
+
+val_datagen = ImageDataGenerator(rescale=1./255)
+
+train_generator = train_datagen.flow_from_directory(
+    train_dir,
+    target_size=(48, 48),
+    batch_size=64,
+    color_mode='grayscale',
+    class_mode='categorical'
+)
+
+val_generator = val_datagen.flow_from_directory(
+    val_dir,
+    target_size=(48, 48),
+    batch_size=64,
+    color_mode='grayscale',
+    class_mode='categorical'
+)
+
+# Train model
+model = build_emotion_model()
+history = model.fit(
+    train_generator,
+    epochs=50,
+    validation_data=val_generator,
+    callbacks=[
+        keras.callbacks.EarlyStopping(patience=5, restore_best_weights=True),
+        keras.callbacks.ReduceLROnPlateau(patience=3, factor=0.5)
+    ]
+)
+
+model.save('emotion_detection_model.h5')
+
+# Real-time Emotion Detection
+class EmotionDetector:
+    def __init__(self, model_path):
+        self.model = keras.models.load_model(model_path)
+        self.emotions = ['Angry', 'Disgust', 'Fear', 'Happy', 'Neutral', 'Sad', 'Surprise']
+        self.face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + 'haarcascade_frontalface_default.xml')
+    
+    def detect_emotion(self, face_img):
+        # Preprocess face image
+        face_img = cv2.resize(face_img, (48, 48))
+        face_img = cv2.cvtColor(face_img, cv2.COLOR_BGR2GRAY)
+        face_img = face_img.astype('float32') / 255.0
+        face_img = np.expand_dims(face_img, axis=-1)
+        face_img = np.expand_dims(face_img, axis=0)
+        
+        # Predict emotion
+        predictions = self.model.predict(face_img)
+        emotion_idx = np.argmax(predictions[0])
+        confidence = predictions[0][emotion_idx]
+        
+        return self.emotions[emotion_idx], confidence
+    
+    def detect_faces_and_emotions(self, frame):
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        faces = self.face_cascade.detectMultiScale(gray, 1.3, 5)
+        
+        results = []
+        for (x, y, w, h) in faces:
+            face_img = frame[y:y+h, x:x+w]
+            emotion, confidence = self.detect_emotion(face_img)
+            results.append({
+                'bbox': (x, y, w, h),
+                'emotion': emotion,
+                'confidence': confidence
+            })
+            
+            # Draw rectangle and emotion label
+            cv2.rectangle(frame, (x, y), (x+w, y+h), (255, 0, 0), 2)
+            cv2.putText(frame, f'{emotion}: {confidence:.2f}', 
+                       (x, y-10), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (36, 255, 12), 2)
+        
+        return frame, results
+
+# Real-time video capture
+def run_emotion_detection():
+    detector = EmotionDetector('emotion_detection_model.h5')
+    cap = cv2.VideoCapture(0)
+    
+    while True:
+        ret, frame = cap.read()
+        if not ret:
+            break
+        
+        frame, results = detector.detect_faces_and_emotions(frame)
+        cv2.imshow('Emotion Detection', frame)
+        
+        if cv2.waitKey(1) & 0xFF == ord('q'):
+            break
+    
+    cap.release()
+    cv2.destroyAllWindows()
+
+if __name__ == "__main__":
+    run_emotion_detection()
